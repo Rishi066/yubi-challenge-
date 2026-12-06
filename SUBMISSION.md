@@ -3,7 +3,7 @@
 Candidate Name: Rishi Karthikeya
 Institution & Roll Identifier: VIT-AP | 23BCE9762
 GitHub Repository Link: https://github.com/Rishi066/yubi-challenge-
-Target Commit Hash: [Fill in the final commit SHA after the submission branch is frozen]
+Target Commit Hash: e0e6d59795e76d89850498ce4f348c69af581ff9
 
 ## 1. Problem Definition
 

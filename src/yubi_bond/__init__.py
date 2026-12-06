@@ -1,6 +1,44 @@
-"""A small, deterministic fixed-rate bond pricing engine."""
+"""Deterministic, high-throughput fixed-rate bond pricing and analytics engine."""
 
-from .engine import price_bond
-from .models import BondTerms, DayCount, PricingResult
+from .day_count import year_fraction
+from .engine import (
+    cashflow_schedule,
+    demand_at_price,
+    price_bond,
+    price_market_quotes,
+    risk_metrics,
+    yield_to_maturity,
+)
+from .models import (
+    BondTerms,
+    BusinessDayConvention,
+    CashFlow,
+    DayCount,
+    MarketQuote,
+    PricingResult,
+    QuoteValuation,
+    RiskMetrics,
+    StubConvention,
+)
+from .schedule import adjust_business_day, coupon_dates
 
-__all__ = ["BondTerms", "DayCount", "PricingResult", "price_bond"]
+__all__ = [
+    "BondTerms",
+    "BusinessDayConvention",
+    "CashFlow",
+    "DayCount",
+    "MarketQuote",
+    "PricingResult",
+    "QuoteValuation",
+    "RiskMetrics",
+    "StubConvention",
+    "adjust_business_day",
+    "cashflow_schedule",
+    "coupon_dates",
+    "demand_at_price",
+    "price_bond",
+    "price_market_quotes",
+    "risk_metrics",
+    "year_fraction",
+    "yield_to_maturity",
+]

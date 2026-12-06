@@ -2,40 +2,42 @@
 
 **Selected challenge:** Problem 1 – High-Precision Bond Pricing Engine.
 
-This project prices fixed-rate bullet bonds with deterministic `Decimal` arithmetic. The initial scope is deliberately explicit: regular coupon schedules, month-end preservation, nominal annual yield compounded at coupon frequency, and four day-count conventions (`ACT/ACT-ISDA`, `ACT/360`, `ACT/365F`, and `30/360-US`). It returns clean price, dirty price, accrued interest, and the number of remaining cash flows. A separate constant-elasticity function provides a small demand scenario calculation.
+This project provides a deterministic fixed-rate bullet bond pricing and analytics engine backed by isolated `Decimal` arithmetic and zero third-party dependencies. It handles six day-count conventions (`ACT/ACT-ISDA`, `ACT/ACT-ICMA`, `ACT/360`, `ACT/365F`, `30/360-US`, and `30E/360`), regular and single-period schedules, month-end preservation, optional first-coupon stubs (`SHORT_FIRST`, `LONG_FIRST`), business-day adjustments (`FOLLOWING`, `MODIFIED_FOLLOWING`, `PRECEDING` with holiday sets), yield-to-maturity inversion, analytical duration/convexity/DV01, batch market-quote evaluation, and constant-elasticity demand scenarios.
 
-## Run it
+## Execution
 
-With Python 3.12 or later and no third-party packages:
+With Python 3.12+ (standard library only):
 
 ```sh
 make run
 ```
 
-The command prints a sample valuation as JSON. To run in Docker:
+This outputs a JSON report containing the primary sample valuation, YTM round-trip verification, duration/DV01/convexity metrics, demand elasticity scenario, multi-convention market batch, and a 30-year throughput benchmark.
+
+To run inside Docker:
 
 ```sh
 docker build -t yubi-bond . && docker run --rm yubi-bond
 ```
 
-Run the invariant suite with `make test`.
+Run the automated test and invariant suite:
 
-## How the price is built
+```sh
+make test
+```
 
-1. Generate coupon dates backward from maturity in calendar months, retaining month-end schedules.
-2. Select payments after settlement and calculate accrued coupon using the selected day-count convention.
-3. Discount each remaining coupon and principal payment by `(1 + yield / frequency) ** (frequency * year_fraction)`.
-4. Subtract accrued interest from dirty price to get clean price.
+## Pricing Architecture
 
-All inputs are explicit; invalid dates, unsupported frequencies, non-positive face values, and yields at or below the compounding boundary are rejected. Amounts are rounded to eight decimal places at the output boundary.
+1. **Schedule construction (`schedule.py`)**: Generates regular coupon dates backward from maturity while retaining month-end schedules (with optional explicit `end_of_month` override), validating or building optional short/long first stubs, and applying business-day payment rolls.
+2. **Day-count fractions (`day_count.py`)**: Computes exact signed year fractions under `ACT/ACT-ISDA`, `ACT/ACT-ICMA`, `ACT/360`, `ACT/365F`, `30/360-US` (including February end-of-month rules), and `30E/360` inside an isolated `Decimal` context.
+3. **Valuation & analytics (`engine.py`)**: Runs all pricing, risk, YTM root-finding, and demand calculations inside an isolated 34-digit `Decimal` context (`ROUND_HALF_EVEN`). Regular and stub bullet tails discount in $O(1)$ using closed-form geometric series with a Horner fallback near zero yield, separating coupon-period discounting from named accrual rules. Outputs are quantized to 8 decimal places (`12` for solved yields).
 
-## Scope and assumptions
+## Scope and Assumptions
 
-This implementation does not model floating-rate coupons, calls, amortization, stubs, holiday calendars, business-day adjustment, settlement lag, inflation linkage, or dealer bid/ask. Issue dates must align with the regular maturity-anchored coupon schedule; unsupported stubs are rejected. Named day-count conventions control accrued-interest fractions, while discounting uses coupon-period timing and the selected yield compounding frequency. These conventions should be matched to an instrument's term sheet before production use. The elasticity function is a simple power-law scenario, not an execution or market-impact model. The sample is illustrative, not investment advice or a benchmark claim.
+The engine covers fixed-rate bullet instruments with constant face value, explicit market quotes (yield or clean price), and deterministic power-law demand (`Q = Q0 * (P / P0)^e`). Floating-rate resets, embedded calls/puts, sinking-fund amortization, inflation indexation, and order-book market impact are outside scope. Irregular first periods default to `StubConvention.NONE` and are rejected unless `SHORT_FIRST` or `LONG_FIRST` is explicitly specified.
 
-## Project layout
+## Project Layout
 
-- `src/yubi_bond/`: terms, date conventions, schedule generation, valuation, and sample CLI.
-- `tests/`: day-count, schedule, pricing, and invariant checks.
-- `SUBMISSION.md`: concise technical defense note following the assignment template.
-
+- `src/yubi_bond/`: immutable models, day-count conventions, schedule builder, valuation engine, and sample CLI.
+- `tests/`: unit, financial-math invariant, edge-case, validation, and concurrency tests.
+- `SUBMISSION.md`: concise technical write-up adhering to the challenge report specification.

@@ -1,37 +1,189 @@
-"""Calendar-month coupon schedule generation."""
+"""Calendar-month coupon schedule generation and business-day adjustments."""
 
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from .day_count import days_in_month
+from .models import BondTerms, BusinessDayConvention, StubConvention, validate_exact_date
 
 
-def coupon_dates(issue_date: date, maturity_date: date, frequency: int) -> list[date]:
-    """Build regular coupon dates backward from maturity, including maturity."""
+@dataclass(frozen=True)
+class CouponPeriod:
+    """Single accrual and payment period on a bond schedule."""
+
+    accrual_start: date
+    accrual_end: date
+    payment_date: date
+    ref_start: date
+    ref_end: date
+    split_date: date | None = None
+    is_stub: bool = False
+
+
+def adjust_business_day(
+    target: date,
+    convention: BusinessDayConvention,
+    holidays: frozenset[date] = frozenset(),
+) -> date:
+    """Adjust ``target`` according to ``convention`` and ``holidays``."""
+    validate_exact_date(target, "target")
+    resolved = BusinessDayConvention(convention)
+    if resolved == BusinessDayConvention.UNADJUSTED:
+        return target
+
+    if resolved == BusinessDayConvention.FOLLOWING:
+        return _step_business_day(target, 1, holidays)
+    if resolved == BusinessDayConvention.PRECEDING:
+        return _step_business_day(target, -1, holidays)
+    if resolved == BusinessDayConvention.MODIFIED_FOLLOWING:
+        shifted = _step_business_day(target, 1, holidays)
+        if shifted.month != target.month:
+            return _step_business_day(target, -1, holidays)
+        return shifted
+    raise ValueError(f"Unsupported business_day_convention: {convention!r}")
+
+
+def coupon_dates(
+    issue_date: date,
+    maturity_date: date,
+    frequency: int,
+    *,
+    end_of_month: bool | None = None,
+) -> list[date]:
+    """Build unadjusted regular coupon dates backward from maturity, including maturity."""
+    dates, _ = _backward_regular_dates(issue_date, maturity_date, frequency, end_of_month)
+    return dates
+
+
+def has_regular_first_period(
+    issue_date: date,
+    maturity_date: date,
+    frequency: int,
+    *,
+    end_of_month: bool | None = None,
+) -> bool:
+    """Return True when ``issue_date`` sits directly on the maturity-anchored grid."""
+    _, prior_anchor = _backward_regular_dates(issue_date, maturity_date, frequency, end_of_month)
+    return prior_anchor == issue_date
+
+
+def build_coupon_periods(terms: BondTerms) -> list[CouponPeriod]:
+    """Generate validated accrual periods and adjusted payment dates in one pass."""
+    reg_dates, prior_anchor = _backward_regular_dates(
+        terms.issue_date,
+        terms.maturity_date,
+        terms.coupon_frequency,
+        terms.end_of_month,
+    )
+    has_stub = prior_anchor != terms.issue_date
+    if has_stub and terms.stub_convention == StubConvention.NONE:
+        raise ValueError(
+            "issue_date must align with the regular maturity-anchored coupon schedule; stubs are unsupported"
+        )
+
+    unadjusted = terms.business_day_convention == BusinessDayConvention.UNADJUSTED
+
+    def _pay_date(target: date) -> date:
+        if unadjusted:
+            return target
+        return adjust_business_day(target, terms.business_day_convention, terms.holidays)
+
+    periods: list[CouponPeriod] = []
+    start_index = 0
+    if not has_stub:
+        first_end = reg_dates[0]
+        periods.append(
+            CouponPeriod(
+                accrual_start=terms.issue_date,
+                accrual_end=first_end,
+                payment_date=_pay_date(first_end),
+                ref_start=prior_anchor,
+                ref_end=first_end,
+                split_date=None,
+                is_stub=False,
+            )
+        )
+        start_index = 1
+    elif terms.stub_convention == StubConvention.LONG_FIRST and len(reg_dates) >= 2:
+        first_anchor = reg_dates[0]
+        second_anchor = reg_dates[1]
+        periods.append(
+            CouponPeriod(
+                accrual_start=terms.issue_date,
+                accrual_end=second_anchor,
+                payment_date=_pay_date(second_anchor),
+                ref_start=prior_anchor,
+                ref_end=first_anchor,
+                split_date=first_anchor,
+                is_stub=True,
+            )
+        )
+        start_index = 2
+    else:
+        first_end = reg_dates[0]
+        periods.append(
+            CouponPeriod(
+                accrual_start=terms.issue_date,
+                accrual_end=first_end,
+                payment_date=_pay_date(first_end),
+                ref_start=prior_anchor,
+                ref_end=first_end,
+                split_date=None,
+                is_stub=True,
+            )
+        )
+        start_index = 1
+
+    for idx in range(start_index, len(reg_dates)):
+        accrual_start = reg_dates[idx - 1]
+        accrual_end = reg_dates[idx]
+        periods.append(
+            CouponPeriod(
+                accrual_start=accrual_start,
+                accrual_end=accrual_end,
+                payment_date=_pay_date(accrual_end),
+                ref_start=accrual_start,
+                ref_end=accrual_end,
+                split_date=None,
+                is_stub=False,
+            )
+        )
+
+    return periods
+
+
+def _backward_regular_dates(
+    issue_date: date,
+    maturity_date: date,
+    frequency: int,
+    end_of_month: bool | None,
+) -> tuple[list[date], date]:
+    validate_exact_date(issue_date, "issue_date")
+    validate_exact_date(maturity_date, "maturity_date")
+    if maturity_date <= issue_date:
+        raise ValueError("maturity_date must follow issue_date")
+    if isinstance(frequency, bool) or frequency not in (1, 2, 4, 12):
+        raise ValueError("coupon_frequency must be 1, 2, 4, or 12")
+
     months_per_coupon = 12 // frequency
-    maturity_is_month_end = maturity_date.day == _days_in_month(maturity_date.year, maturity_date.month)
+    preserve_eom = (
+        maturity_date.day == days_in_month(maturity_date.year, maturity_date.month)
+        if end_of_month is None
+        else end_of_month
+    )
     dates = [maturity_date]
     year, month = maturity_date.year, maturity_date.month
 
     while True:
         year, month = _move_month(year, month, -months_per_coupon)
-        day = _days_in_month(year, month) if maturity_is_month_end else min(maturity_date.day, _days_in_month(year, month))
+        if year < 1:
+            raise ValueError("Coupon schedule precedes valid Gregorian year range")
+        day = days_in_month(year, month) if preserve_eom else min(maturity_date.day, days_in_month(year, month))
         prior_date = date(year, month, day)
         if prior_date <= issue_date:
-            break
+            dates.reverse()
+            return dates, prior_date
         dates.append(prior_date)
-
-    dates.reverse()
-    return dates
-
-
-def has_regular_first_period(issue_date: date, maturity_date: date, frequency: int) -> bool:
-    """Check that issue date sits exactly on the maturity-anchored schedule."""
-    months_per_coupon = 12 // frequency
-    maturity_is_month_end = maturity_date.day == _days_in_month(maturity_date.year, maturity_date.month)
-    first_coupon = coupon_dates(issue_date, maturity_date, frequency)[0]
-    prior_year, prior_month = _move_month(first_coupon.year, first_coupon.month, -months_per_coupon)
-    prior_day = _days_in_month(prior_year, prior_month) if maturity_is_month_end else min(
-        maturity_date.day, _days_in_month(prior_year, prior_month)
-    )
-    return date(prior_year, prior_month, prior_day) == issue_date and first_coupon < maturity_date
 
 
 def _move_month(year: int, month: int, offset: int) -> tuple[int, int]:
@@ -39,8 +191,9 @@ def _move_month(year: int, month: int, offset: int) -> tuple[int, int]:
     return absolute_month // 12, absolute_month % 12 + 1
 
 
-def _days_in_month(year: int, month: int) -> int:
-    if month == 2:
-        leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-        return 29 if leap else 28
-    return 30 if month in (4, 6, 9, 11) else 31
+def _step_business_day(target: date, step: int, holidays: frozenset[date]) -> date:
+    cursor = target
+    delta = timedelta(days=step)
+    while cursor.weekday() >= 5 or cursor in holidays:
+        cursor += delta
+    return cursor

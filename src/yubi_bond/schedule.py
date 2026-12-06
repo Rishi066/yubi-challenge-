@@ -165,12 +165,27 @@ def _backward_regular_dates(
     if isinstance(frequency, bool) or frequency not in (1, 2, 4, 12):
         raise ValueError("coupon_frequency must be 1, 2, 4, or 12")
 
-    months_per_coupon = 12 // frequency
-    preserve_eom = (
-        maturity_date.day == days_in_month(maturity_date.year, maturity_date.month)
-        if end_of_month is None
-        else end_of_month
+    maturity_is_month_end = maturity_date.day == days_in_month(maturity_date.year, maturity_date.month)
+    if end_of_month is not None:
+        return _trace_backward_dates(issue_date, maturity_date, frequency, end_of_month)
+
+    dates_eom, prior_eom = _trace_backward_dates(
+        issue_date, maturity_date, frequency, maturity_is_month_end
     )
+    if maturity_is_month_end and prior_eom != issue_date:
+        dates_fixed, prior_fixed = _trace_backward_dates(issue_date, maturity_date, frequency, False)
+        if prior_fixed == issue_date:
+            return dates_fixed, prior_fixed
+    return dates_eom, prior_eom
+
+
+def _trace_backward_dates(
+    issue_date: date,
+    maturity_date: date,
+    frequency: int,
+    preserve_eom: bool,
+) -> tuple[list[date], date]:
+    months_per_coupon = 12 // frequency
     dates = [maturity_date]
     year, month = maturity_date.year, maturity_date.month
 

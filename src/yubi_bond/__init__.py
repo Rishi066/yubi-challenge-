@@ -4,11 +4,13 @@ from .day_count import year_fraction
 from .engine import (
     cashflow_schedule,
     demand_at_price,
+    estimate_price_elasticity,
     price_bond,
     price_market_quotes,
     risk_metrics,
     yield_to_maturity,
 )
+from .market_data import load_market_quotes
 from .models import (
     BondTerms,
     BusinessDayConvention,
@@ -36,6 +38,8 @@ __all__ = [
     "cashflow_schedule",
     "coupon_dates",
     "demand_at_price",
+    "estimate_price_elasticity",
+    "load_market_quotes",
     "price_bond",
     "price_market_quotes",
     "risk_metrics",

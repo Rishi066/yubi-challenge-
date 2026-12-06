@@ -1,9 +1,16 @@
-"""Comprehensive unit, edge-case, financial-invariant, and concurrency tests."""
+"""Comprehensive unit, golden, edge-case, property, and concurrency tests."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import decimal
 from decimal import Decimal
+import io
+import json
+from pathlib import Path
+import random
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 
 from yubi_bond import (
     BondTerms,
@@ -15,12 +22,16 @@ from yubi_bond import (
     cashflow_schedule,
     coupon_dates,
     demand_at_price,
+    estimate_price_elasticity,
+    load_market_quotes,
     price_bond,
     price_market_quotes,
     risk_metrics,
     year_fraction,
     yield_to_maturity,
 )
+from yubi_bond.__main__ import main as cli_main
+from yubi_bond.day_count import days_in_month
 from yubi_bond.schedule import has_regular_first_period
 
 
@@ -102,23 +113,65 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(res.clean_price, Decimal("100.00000000"))
             self.assertEqual(res.cashflow_count, 1)
 
-    def test_explicit_non_eom_preserves_28th_across_leap_year(self):
+    def test_non_eom_feb28_and_30th_schedules_infer_constant_day_across_leap_years(self):
+        feb28_terms = BondTerms(
+            Decimal("100"),
+            Decimal("0.04"),
+            2,
+            date(2032, 2, 28),
+            date(2033, 2, 28),
+            DayCount.ACT_365F,
+        )
+        res = price_bond(feb28_terms, date(2032, 8, 28), Decimal("0.04"))
+        self.assertEqual(res.clean_price, Decimal("100.00000000"))
+        self.assertEqual(
+            [f.payment_date for f in cashflow_schedule(feb28_terms)],
+            [date(2032, 8, 28), date(2033, 2, 28)],
+        )
+
+        # Explicit end_of_month=True still enforces EOM strictly
+        with self.assertRaisesRegex(ValueError, "stubs are unsupported"):
+            price_bond(
+                BondTerms(
+                    Decimal("100"),
+                    Decimal("0.04"),
+                    2,
+                    date(2032, 2, 28),
+                    date(2033, 2, 28),
+                    end_of_month=True,
+                ),
+                date(2032, 8, 28),
+                Decimal("0.04"),
+            )
+
+        day30_terms = BondTerms(
+            Decimal("100"),
+            Decimal("0.05"),
+            4,
+            date(2024, 1, 30),
+            date(2026, 4, 30),
+        )
+        day30_flows = cashflow_schedule(day30_terms)
+        self.assertEqual(day30_flows[0].payment_date, date(2024, 4, 30))
+        self.assertEqual(day30_flows[1].payment_date, date(2024, 7, 30))
+
+    def test_settlement_between_period_end_and_adjusted_payment_date(self):
+        # 2024-08-31 is Saturday -> FOLLOWING shifts payment date to Monday 2024-09-02
         terms = BondTerms(
             Decimal("100"),
             Decimal("0.05"),
             2,
-            date(2024, 2, 28),
+            date(2024, 2, 29),
             date(2026, 2, 28),
-            end_of_month=False,
+            DayCount.ACT_ACT_ICMA,
+            business_day_convention=BusinessDayConvention.FOLLOWING,
         )
-        flows = cashflow_schedule(terms)
-        self.assertEqual(
-            [flow.payment_date for flow in flows],
-            [date(2024, 8, 28), date(2025, 2, 28), date(2025, 8, 28), date(2026, 2, 28)],
-        )
+        res = price_bond(terms, date(2024, 9, 1), Decimal("0.05"))
+        self.assertEqual(res.accrued_interest, Decimal("2.50000000"))
+        self.assertEqual(res.clean_price + res.accrued_interest, res.dirty_price)
+        self.assertEqual(res.cashflow_count, 4)
 
     def test_business_day_modified_following_rolls_back_at_month_end(self):
-        # 2024-08-31 is Saturday -> FOLLOWING is Sep 2 (next month), MODIFIED_FOLLOWING rolls back to Fri Aug 30
         self.assertEqual(
             adjust_business_day(date(2024, 8, 31), BusinessDayConvention.FOLLOWING),
             date(2024, 9, 2),
@@ -127,7 +180,6 @@ class ScheduleTests(unittest.TestCase):
             adjust_business_day(date(2024, 8, 31), BusinessDayConvention.MODIFIED_FOLLOWING),
             date(2024, 8, 30),
         )
-        # Custom holiday on Friday Aug 30 pushes MODIFIED_FOLLOWING to Thursday Aug 29
         self.assertEqual(
             adjust_business_day(
                 date(2024, 8, 31),
@@ -148,6 +200,25 @@ class PricingInvariantTests(unittest.TestCase):
             date(2026, 1, 31),
             DayCount.ACT_ACT_ISDA,
         )
+
+    def test_golden_us_treasury_street_convention_reference_values(self):
+        # Reference US Treasury style example: 5.75% semiannual, ACT/ACT-ICMA,
+        # issue 2016-11-15, maturity 2026-11-15, settle 2018-02-15, yield 6.00%
+        # Period 2017-11-15 -> 2018-05-15 has 181 days; 2017-11-15 -> 2018-02-15 has 92 days (89 rem).
+        # Exact Excel PRICE / Street formula: 98.30723983 clean, 1.46132597 accrued, 99.76856580 dirty.
+        ust = BondTerms(
+            Decimal("100"),
+            Decimal("0.0575"),
+            2,
+            date(2016, 11, 15),
+            date(2026, 11, 15),
+            DayCount.ACT_ACT_ICMA,
+        )
+        res = price_bond(ust, date(2018, 2, 15), Decimal("0.06"))
+        self.assertEqual(res.accrued_interest, Decimal("1.46132597"))
+        self.assertEqual(res.clean_price, Decimal("98.30723983"))
+        self.assertEqual(res.dirty_price, Decimal("99.76856580"))
+        self.assertEqual(res.cashflow_count, 18)
 
     def test_par_coupon_bond_prices_at_exact_par_on_coupon_date(self):
         coupon_dates_by_freq = {
@@ -186,7 +257,7 @@ class PricingInvariantTests(unittest.TestCase):
                 self.assertEqual(result.clean_price + result.accrued_interest, result.dirty_price)
 
     def test_day_counts_produce_distinct_accrued_interest(self):
-        settle = date(2024, 5, 15)  # 105 days into 182-day leap-year period
+        settle = date(2024, 5, 15)
         accrued_by_conv = {}
         for conv in DayCount:
             t = BondTerms(
@@ -276,13 +347,24 @@ class PricingInvariantTests(unittest.TestCase):
         self.assertEqual(p_long_early.clean_price + p_long_early.accrued_interest, p_long_early.dirty_price)
         self.assertEqual(p_long_late.clean_price + p_long_late.accrued_interest, p_long_late.dirty_price)
 
-    def test_ytm_roundtrip_and_risk_metrics_match_finite_differences(self):
+    def test_ytm_roundtrip_extreme_prices_and_risk_metrics(self):
         settle = date(2024, 5, 15)
-        for target_y in (Decimal("-0.015"), Decimal("0"), Decimal("0.0475"), Decimal("0.12")):
+        for target_y in (
+            Decimal("-1.95"),
+            Decimal("-0.50"),
+            Decimal("-0.015"),
+            Decimal("0"),
+            Decimal("0.0475"),
+            Decimal("0.50"),
+            Decimal("1.50"),
+        ):
             priced = price_bond(self.terms, settle, target_y)
             solved_y = yield_to_maturity(self.terms, settle, priced.clean_price)
             re_priced = price_bond(self.terms, settle, solved_y)
             self.assertLessEqual(abs(re_priced.clean_price - priced.clean_price), Decimal("0.00000001"))
+
+        with self.assertRaises(ValueError):
+            yield_to_maturity(self.terms, settle, Decimal("-50"))
 
         y = Decimal("0.0475")
         metrics = risk_metrics(self.terms, settle, y)
@@ -299,12 +381,80 @@ class PricingInvariantTests(unittest.TestCase):
         self.assertLess(abs(metrics.dv01 - fd_dv01), Decimal("0.000001"))
         self.assertLess(abs(metrics.convexity - fd_conv), Decimal("0.001"))
 
-    def test_elasticity_moves_demand_and_unit_elasticity_preserves_revenue(self):
+    def test_seeded_randomized_invariants_across_conventions(self):
+        rng = random.Random(20261206)
+        conventions = list(DayCount)
+        frequencies = (1, 2, 4, 12)
+        for _ in range(300):
+            freq = rng.choice(frequencies)
+            conv = rng.choice(conventions)
+            stub = rng.choice((StubConvention.NONE, StubConvention.SHORT_FIRST, StubConvention.LONG_FIRST))
+            bday = rng.choice((BusinessDayConvention.UNADJUSTED, BusinessDayConvention.MODIFIED_FOLLOWING))
+            face = Decimal(rng.choice((100, 1000, 2500)))
+            coupon = Decimal(rng.randint(0, 120)) / Decimal(1000)
+
+            mat_year = rng.randint(2026, 2040)
+            mat_month = rng.randint(1, 12)
+            mat_day_choice = rng.choice((15, 28, 31))
+            mat_eom = mat_day_choice == 31
+            mat_day = days_in_month(mat_year, mat_month) if mat_eom else min(mat_day_choice, days_in_month(mat_year, mat_month))
+            maturity = date(mat_year, mat_month, mat_day)
+
+            months_back = (12 // freq) * rng.randint(2, 10)
+            abs_m = maturity.year * 12 + maturity.month - 1 - months_back
+            iss_y, iss_m = abs_m // 12, abs_m % 12 + 1
+            iss_d = days_in_month(iss_y, iss_m) if mat_eom else min(mat_day_choice, days_in_month(iss_y, iss_m))
+            issue = date(iss_y, iss_m, iss_d)
+            if stub != StubConvention.NONE:
+                issue = issue + timedelta(days=rng.randint(1, 20))
+                if issue >= maturity:
+                    continue
+
+            terms = BondTerms(
+                face_value=face,
+                annual_coupon_rate=coupon,
+                coupon_frequency=freq,
+                issue_date=issue,
+                maturity_date=maturity,
+                day_count=conv,
+                stub_convention=stub,
+                business_day_convention=bday,
+            )
+            span = (maturity - issue).days
+            if span <= 2:
+                continue
+            settle = issue + timedelta(days=rng.randint(0, span - 2))
+            y1 = Decimal(rng.randint(-int(freq * 40), 250)) / Decimal(1000)
+            y2 = y1 + Decimal("0.01")
+
+            r1 = price_bond(terms, settle, y1)
+            r2 = price_bond(terms, settle, y2)
+            self.assertEqual(r1.clean_price + r1.accrued_interest, r1.dirty_price)
+            self.assertGreater(r1.dirty_price, r2.dirty_price)
+
+            solved_y = yield_to_maturity(terms, settle, r1.clean_price)
+            round_trip = price_bond(terms, settle, solved_y)
+            self.assertLessEqual(abs(round_trip.clean_price - r1.clean_price), Decimal("0.00000001"))
+
+    def test_elasticity_estimation_and_demand_direction(self):
+        true_e = Decimal("-1.45")
+        obs = [
+            (p, demand_at_price(Decimal("1000"), Decimal("100"), p, true_e))
+            for p in (Decimal("95"), Decimal("100"), Decimal("105"), Decimal("112"))
+        ]
+        estimated = estimate_price_elasticity(obs)
+        self.assertLess(abs(estimated - true_e), Decimal("0.000001"))
+
         lower_quantity = demand_at_price(Decimal("1000"), Decimal("100"), Decimal("110"), Decimal("-1"))
         self.assertLess(lower_quantity, Decimal("1000"))
         revenue_before = Decimal("100") * Decimal("1000")
         revenue_after = Decimal("110") * lower_quantity
         self.assertLess(abs(revenue_after - revenue_before), Decimal("0.00001"))
+
+        with self.assertRaises(ValueError):
+            estimate_price_elasticity([(Decimal("100"), Decimal("1000"))])
+        with self.assertRaises(ValueError):
+            estimate_price_elasticity([(Decimal("100"), Decimal("1000")), (Decimal("100"), Decimal("900"))])
 
 
 class ValidationAndConcurrencyTests(unittest.TestCase):
@@ -378,6 +528,45 @@ class ValidationAndConcurrencyTests(unittest.TestCase):
         seq = price_market_quotes(quotes, workers=1)
         par = price_market_quotes(quotes, workers=4)
         self.assertEqual(seq, par)
+
+    def test_concurrent_context_isolation_under_thread_contention(self):
+        expected = price_bond(self.terms, date(2024, 5, 15), Decimal("0.0475"))
+
+        def worker(idx: int):
+            if idx % 2 == 0:
+                decimal.getcontext().prec = 4
+                decimal.getcontext().rounding = decimal.ROUND_DOWN
+            return price_bond(self.terms, date(2024, 5, 15), Decimal("0.0475"))
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(worker, range(64)))
+        self.assertTrue(all(item == expected for item in results))
+
+    def test_cli_accepts_json_and_csv_market_data_inputs(self):
+        sample_json = Path(__file__).resolve().parent.parent / "data" / "sample_quotes.json"
+        quotes = load_market_quotes(sample_json)
+        self.assertEqual(len(quotes), 4)
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            cli_main(["--input", str(sample_json), "--workers", "2"])
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["quote_count"], 4)
+        self.assertEqual(parsed["valuations"][1]["clean_price"], "99.25000000")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "quotes.csv"
+            csv_path.write_text(
+                "instrument_id,face_value,annual_coupon_rate,coupon_frequency,issue_date,maturity_date,"
+                "settlement_date,day_count,stub_convention,business_day_convention,holidays,yield_rate,clean_price\n"
+                "CSV-1,100,0.05,2,2024-01-31,2029-01-31,2024-07-31,ACT/ACT-ISDA,NONE,UNADJUSTED,,0.0475,\n",
+                encoding="utf-8",
+            )
+            csv_out = io.StringIO()
+            with redirect_stdout(csv_out):
+                cli_main(["--input", str(csv_path)])
+            csv_parsed = json.loads(csv_out.getvalue())
+            self.assertEqual(csv_parsed["valuations"][0]["clean_price"], "101.00225962")
 
 
 if __name__ == "__main__":

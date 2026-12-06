@@ -1,0 +1,54 @@
+[
+  {
+    "instrument_id": "CORP-5Y-ISDA",
+    "face_value": "100",
+    "annual_coupon_rate": "0.05",
+    "coupon_frequency": 2,
+    "issue_date": "2024-01-31",
+    "maturity_date": "2029-01-31",
+    "settlement_date": "2024-07-31",
+    "day_count": "ACT/ACT-ISDA",
+    "yield_rate": "0.0475",
+    "elasticity_observations": [
+      ["100.00", "1000.00"],
+      ["101.00", "987.64"],
+      ["102.00", "975.56"]
+    ]
+  },
+  {
+    "instrument_id": "UST-5Y-ICMA-PX",
+    "face_value": "100",
+    "annual_coupon_rate": "0.045",
+    "coupon_frequency": 2,
+    "issue_date": "2024-05-15",
+    "maturity_date": "2029-05-15",
+    "settlement_date": "2024-08-20",
+    "day_count": "ACT/ACT-ICMA",
+    "clean_price": "99.25000000"
+  },
+  {
+    "instrument_id": "STUB-30360-MODFOL",
+    "face_value": "1000",
+    "annual_coupon_rate": "0.06",
+    "coupon_frequency": 4,
+    "issue_date": "2024-02-15",
+    "maturity_date": "2027-03-31",
+    "settlement_date": "2024-04-15",
+    "day_count": "30/360-US",
+    "stub_convention": "SHORT_FIRST",
+    "business_day_convention": "MODIFIED_FOLLOWING",
+    "holidays": ["2024-05-27", "2025-01-01"],
+    "yield_rate": "0.058"
+  },
+  {
+    "instrument_id": "NON-EOM-FEB28",
+    "face_value": "100",
+    "annual_coupon_rate": "0.04",
+    "coupon_frequency": 2,
+    "issue_date": "2032-02-28",
+    "maturity_date": "2033-02-28",
+    "settlement_date": "2032-08-28",
+    "day_count": "ACT/365F",
+    "yield_rate": "0.0425"
+  }
+]

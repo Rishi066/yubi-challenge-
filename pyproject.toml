@@ -1,0 +1,7 @@
+[project]
+name = "yubi-bond"
+version = "0.1.0"
+description = "Deterministic high-precision fixed-rate bond pricing engine."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []

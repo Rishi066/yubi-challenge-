@@ -271,6 +271,30 @@ def demand_at_price(
         )
 
 
+def estimate_price_elasticity(observations: Iterable[tuple[Decimal, Decimal]]) -> Decimal:
+    """Estimate constant price elasticity via log-log OLS over ``(price, quantity)`` pairs."""
+    pairs = list(observations)
+    if len(pairs) < 2:
+        raise ValueError("at least two (price, quantity) observations are required")
+    for price, quantity in pairs:
+        validate_finite_decimal(price, "price")
+        validate_finite_decimal(quantity, "quantity")
+        if price <= 0 or quantity <= 0:
+            raise ValueError("observed prices and quantities must be positive")
+
+    with calculation_context():
+        xs = [price.ln() for price, _ in pairs]
+        ys = [quantity.ln() for _, quantity in pairs]
+        n = Decimal(len(pairs))
+        mean_x = sum(xs) / n
+        mean_y = sum(ys) / n
+        denom = sum((x - mean_x) * (x - mean_x) for x in xs)
+        if denom == 0:
+            raise ValueError("observations must contain at least two distinct prices")
+        numer = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+        return (numer / denom).quantize(PRICE_QUANTUM)
+
+
 def price_market_quotes(quotes: Iterable[MarketQuote], *, workers: int = 1) -> list[QuoteValuation]:
     """Deterministically evaluate a sequence of yield- or price-quoted market quotes."""
     if isinstance(workers, bool) or workers < 1:
